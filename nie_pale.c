@@ -28,6 +28,7 @@ typedef struct {
     bool menu_active;
     bool confirm_active;
     bool napewno;
+    bool pending_reset; // storage reset is performed on the app thread, not the GUI thread
     NiePaleMode menu_index;
     Storage* storage;
     ViewPort* view_port; // Przechowujemy tu wskaźnik do natychmiastowego odświeżania UI
@@ -321,7 +322,12 @@ static void input_callback(InputEvent* event, void* context) {
                 if(!app->napewno) {
                     app->napewno = true;
                 } else {
-                    reset_session(app, "Puff - counter reset");
+                    app->pending_reset = true; // do the storage write on the app thread
+                    // zero-latency UI: reset the in-RAM counter now, storage catches up on the app thread
+                    app->start_timestamp = furi_hal_rtc_get_timestamp();
+                    format_elapsed(0, app->elapsed, sizeof(app->elapsed));
+                    update_next_goal(0, app->next_goal, sizeof(app->next_goal));
+                    app->status[0] = '\0';
                     app->napewno = false;
                     app->confirm_active = false;
                     app->menu_active = false;
@@ -404,6 +410,7 @@ int32_t nie_pale(void* p) {
     app->current_time[0] = '\0';
     app->confirm_active = false;
     app->napewno = false;
+    app->pending_reset = false;
     strcpy(app->zegnaj, "NOT WORTH IT !!!");
     strcpy(app->logo, " Dr.Mosfet");
 
@@ -459,6 +466,13 @@ int32_t nie_pale(void* p) {
         uint32_t now = furi_hal_rtc_get_timestamp();
         format_date_only(now, app->current_date, sizeof(app->current_date));
         format_time_only(now, app->current_time, sizeof(app->current_time));
+
+        // handled before is_exit so an exit during the same tick cannot skip the save
+        if(app->pending_reset) {
+            app->pending_reset = false;
+            reset_session(app, "Puff - counter reset");
+            snprintf(app->saved_text, sizeof(app->saved_text), "Puff saved to SD");
+        }
 
         if(app->is_exit) {
             view_port_update(view_port);
